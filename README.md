@@ -45,7 +45,7 @@ df.with_columns(uc.check("url").alias("check")).unnest("check")
 <!--install-start-->
 
 ```bash
-pip install polars-urlcheck
+uv add polars-urlcheck
 ```
 
 Requires Python 3.10+ and Polars 1.37.1+.
