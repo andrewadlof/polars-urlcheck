@@ -59,6 +59,10 @@ rustls = { version = "0.23", default-features = false, features = [
 ] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "sync", "time"] }
+# Requests that look like a browser's. Brings in BoringSSL, so building needs
+# CMake, libclang, a C++17 compiler, and NASM on Windows.
+wreq = "0.16.5"
+wreq-util = "0.2.1"
 
 [profile.release]
 opt-level = 3

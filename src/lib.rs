@@ -8,6 +8,7 @@
 //!
 //! Both go through [`check::check_urls`], so there is one implementation.
 
+mod browser;
 mod check;
 mod dns;
 mod target;
@@ -138,6 +139,7 @@ fn check_single_url<'py>(
 #[pymodule]
 fn _internal(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_single_url, m)?)?;
+    m.add_function(wrap_pyfunction!(browser::probe_browser_status, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

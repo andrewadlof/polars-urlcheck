@@ -31,7 +31,7 @@ permissions: {}
 jobs:
   linux:
     name: wheel · linux-${{ matrix.platform.target }} (${{ matrix.platform.libc }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.platform.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,34 +39,50 @@ jobs:
           - target: x86_64
             libc: glibc
             manylinux: "2014"
+            runner: ubuntu-latest
+          # Built natively: the GCC in the manylinux2014 cross image is too old
+          # for BoringSSL, which needs C++17.
           - target: aarch64
             libc: glibc
             manylinux: "2014"
-          - target: x86_64
+            runner: ubuntu-24.04-arm
+          - target: x86_64-unknown-linux-musl
             libc: musl
             manylinux: musllinux_1_2
-          - target: aarch64
+            runner: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
             libc: musl
             manylinux: musllinux_1_2
+            runner: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
       # maturin-action builds inside a manylinux/musllinux container with the
-      # right cross toolchain, so no --zig and no interpreter setup is needed
-      # here: `extension-module` means the wheel never links libpython.
+      # right toolchain, so no --zig and no interpreter setup is needed here:
+      # `extension-module` means the wheel never links libpython.
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.platform.target }}
           args: --release --out dist
           manylinux: ${{ matrix.platform.manylinux }}
-          # ring's assembly needs __ARM_ARCH, which the old GCC in the
-          # manylinux2014 aarch64 cross image does not define for it.
-          docker-options: -e CFLAGS_aarch64_unknown_linux_gnu=-D__ARM_ARCH=8
+          # BoringSSL's bindings are generated with libclang. The manylinux
+          # images have none recent enough, so it comes from PyPI, without the
+          # compiler's own headers, which GCC's stand in for.
+          before-script-linux: |
+            if command -v yum > /dev/null; then
+              /opt/python/cp312-cp312/bin/python -m pip install --target /opt/libclang libclang==18.1.1
+              export LIBCLANG_PATH=/opt/libclang/clang/native
+              export BINDGEN_EXTRA_CLANG_ARGS="-I$(gcc -print-file-name=include)"
+            else
+              apt-get update
+              apt-get install -y clang libclang-dev cmake git
+              export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$("${TARGET_CC}" -print-sysroot)"
+            fi
+            cmake --version
           sccache: "true"
       - uses: actions/upload-artifact@v7
         with:
-          name: wheel-linux-${{ matrix.platform.target }}-${{ matrix.platform.libc
-            }}
+          name: wheel-linux-${{ matrix.platform.target }}
           path: dist/*.whl
   macos:
     name: wheel · ${{ matrix.target }}
@@ -115,6 +131,12 @@ jobs:
           # interpreter is only needed to satisfy pyo3, and abi3 means the
           # wheel does not link it.
           architecture: x64
+      # BoringSSL's assembly, for the x64 wheel.
+      - name: Install NASM
+        shell: pwsh
+        run: |
+          choco install nasm --no-progress -y
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Append
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
@@ -143,52 +165,60 @@ jobs:
   # symbol, a bad ABI tag) is exactly the failure that a build-only matrix
   # waves through and PyPI then makes permanent.
   #
-  # Only the natively-runnable targets are covered: the aarch64 Linux, x86_64
-  # macOS, and arm64 Windows wheels are cross-compiled and there is no runner
-  # here to execute them on. Those stay build-verified only.
   smoke:
-    name: smoke · ${{ matrix.os }}
+    name: smoke · ${{ matrix.artifact }}
     needs:
       - linux
       - macos
       - windows
+    # Test what was built even if another platform failed. `publish` still
+    # needs every build to pass.
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            artifact: wheel-linux-x86_64-glibc
+            artifact: wheel-linux-x86_64
+          - os: ubuntu-24.04-arm
+            artifact: wheel-linux-aarch64
+          - os: ubuntu-latest
+            artifact: wheel-linux-x86_64-unknown-linux-musl
+            image: python:3.12-alpine
+          - os: ubuntu-24.04-arm
+            artifact: wheel-linux-aarch64-unknown-linux-musl
+            image: python:3.12-alpine
           - os: macos-latest
             artifact: wheel-aarch64-apple-darwin
+          - os: macos-15-intel
+            artifact: wheel-x86_64-apple-darwin
           - os: windows-latest
             artifact: wheel-windows-x64
+          - os: windows-11-arm
+            artifact: wheel-windows-aarch64-pc-windows-msvc
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: ${{ matrix.artifact }}
           path: dist
       - uses: actions/setup-python@v7
+        if: ${{ !matrix.image }}
         with:
           python-version: "3.12"
       - name: Install and exercise the wheel
+        if: ${{ !matrix.image }}
         shell: bash
         run: |
           python -m pip install --upgrade pip
           python -m pip install dist/*.whl
-          python -c "
-          import threading, http.server as h
-          import polars as pl, polars_urlcheck as uc
-          s = h.ThreadingHTTPServer(('127.0.0.1', 0), h.SimpleHTTPRequestHandler)
-          threading.Thread(target=s.serve_forever, daemon=True).start()
-          url = f'http://127.0.0.1:{s.server_port}/'
-          got = pl.DataFrame({'u': [url, url + 'nope', 'N/A', None]}).select(
-              uc.resolves('u'))['resolves'].to_list()
-          assert got == [True, False, False, None], got
-          # Loads the TLS stack and the trust store, then fails the handshake.
-          assert uc.check_url(url.replace('http', 'https'))['error'] == 'tls'
-          print('ok')
-          "
+          python .github/smoke_test.py
+      - name: Install and exercise the wheel in a container
+        if: ${{ matrix.image }}
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work ${{ matrix.image }} \
+            sh -c "pip install dist/*.whl && python .github/smoke_test.py"
   publish:
     name: Publish to PyPI
     needs:

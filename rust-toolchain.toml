@@ -1,7 +1,4 @@
 [toolchain]
-# 1.95 is a floor polars-rs 0.55 imposes, not a preference: polars-utils pulls
-# sysinfo 0.39 with its "system" feature, and that whole release line declares
-# rust-version = 1.95. Nothing on this side can drop it, because pyo3-polars requires
-# polars with the features that enable it.
-channel = "1.95.0"
+# wreq 0.16 needs at least 1.98, and polars-rs 0.55 at least 1.95.
+channel = "1.100.0"
 components = ["rustfmt", "clippy"]
