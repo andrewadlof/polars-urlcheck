@@ -23,9 +23,9 @@ flowchart TD
     status -->|"other 400 and up"| http["http_error"]
     status -->|"below 400"| fine["no error"]
 
-    classDef yes fill:#1b7f4b,color:#fff,stroke:#1b7f4b
-    classDef no fill:#b3261e,color:#fff,stroke:#b3261e
-    classDef unknown fill:#8a6100,color:#fff,stroke:#8a6100
+    classDef yes fill:#1b7f4b33,stroke:#1b7f4b,stroke-width:2px
+    classDef no fill:#b3261e33,stroke:#b3261e,stroke-width:2px
+    classDef unknown fill:#8a610033,stroke:#8a6100,stroke-width:2px
     class fine yes
     class invalid,dns,private,transport,redirect,http no
     class blocked,silent,late unknown
