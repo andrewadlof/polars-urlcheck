@@ -26,7 +26,7 @@ checked = links.with_columns(uc.check("url").alias("check")).unnest("check")
 ```
 
 `uc.check` returns one struct per row. `unnest` spreads it into ordinary columns: `valid`, `resolves`, `status`,
-`redirected`, `redirect_count`, `final_url`, `dns_server` and `error`.
+`redirected`, `redirect_count`, `final_url`, `dns_server`, `used_browser` and `error`.
 
 !!! note "Nothing raises for a bad URL"
 

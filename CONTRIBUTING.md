@@ -5,7 +5,9 @@ By contributing you agree that your work is dual licensed under MIT and Apache-2
 ## Getting set up
 
 You need [Rust](https://rustup.rs/) (the toolchain pinned in `rust-toolchain.toml` installs automatically),
-[uv](https://docs.astral.sh/uv/), and [just](https://github.com/casey/just).
+[uv](https://docs.astral.sh/uv/), and [just](https://github.com/casey/just). `wreq` compiles BoringSSL, which also needs
+CMake 3.22, Clang with libclang, a C++17 compiler, Git, and NASM on Windows. On Debian and Ubuntu that is
+`apt install build-essential clang libclang-dev cmake git`.
 
 ```bash
 uv sync          # creates .venv, installs dev tools, builds the extension
@@ -29,6 +31,7 @@ just docs-serve  # the documentation site, with live reload
 | `python/polars_urlcheck` | Expression wrappers, option validation, the `.url` namespace                     |
 | `tests/conftest.py`      | The local web server the suite runs against                                      |
 | `tests/test_check.py`    | What one URL reports                                                             |
+| `tests/test_browser.py`  | Asking again as a browser                                                        |
 | `tests/test_dns.py`      | Choosing DNS servers and `public_only`                                           |
 | `tests/test_expr.py`     | Polars-level behavior: nulls, dtypes, engines, request sharing, concurrency caps |
 | `tests/test_bench.py`    | The benchmark behind the performance page                                        |

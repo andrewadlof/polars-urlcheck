@@ -25,6 +25,10 @@ including that. Both apply to each request rather than to each URL. Time spent w
 One URL can take several requests. A chain of three redirects is four URLs, each needing one request, or two if HEAD
 fails. The slowest possible check takes about `2 * timeout * (max_redirects + 1)` seconds, though almost none come close.
 
+`retry_as_browser` can add one more chain of requests for a URL that was blocked or timed out. A server that accepts the
+connection and never answers can therefore hold a URL for `3 * timeout` with `"auto"`: HEAD, the GET fallback, and the
+browser. With `"get"` or `"head"` there is no fallback, so it is `2 * timeout`.
+
 ## Limits
 
 `max_concurrent_requests` applies to the whole query and `max_requests_per_host` to each host and port. Both hold however
@@ -42,3 +46,27 @@ uc.check(
     "url", user_agent="example-link-audit/1.0 (+https://example.com/audit)"
 )
 ```
+
+## Asking again as a browser
+
+Some sites look at more than the user agent. They recognize a browser by the details of how it connects, and refuse or
+ignore everything else. `retry_as_browser=True` gives those sites a second request that copies Chrome in these details:
+
+```python
+uc.check("url", retry_as_browser=True)
+```
+
+- Every URL is still checked as the plugin first. Only `blocked` and `timeout` results are tried again.
+- A 429 is never tried again, because it asks for fewer requests.
+- The second result is used if the site gave a real answer, which is a working page or an `http_error`. `used_browser` is
+  then true. Otherwise the first result stands.
+- The second request uses GET, unless `method="head"`. It ignores `user_agent`. All limits, timeouts and DNS options
+  still apply, including `public_only`.
+
+Some sites will stay `blocked`, such as those that require JavaScript, a login or a puzzle. No browser is
+started, so nothing needs to be installed.
+
+!!! warning "Check that you are allowed to"
+
+    This hides that the request is automated. Some sites forbid that in their terms. Leave it off for sites that have
+    asked not to be checked automatically.

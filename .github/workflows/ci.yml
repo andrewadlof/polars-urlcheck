@@ -90,6 +90,7 @@ jobs:
         with:
           args: --release --out dist
           manylinux: "2014"
+          before-script-linux: source .github/prepare_linux_wheel.sh
           sccache: "true"
       - uses: actions/setup-python@v7
         with:
@@ -98,19 +99,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install dist/*.whl
-          python -c "
-          import threading, http.server as h
-          import polars as pl, polars_urlcheck as uc
-          s = h.ThreadingHTTPServer(('127.0.0.1', 0), h.SimpleHTTPRequestHandler)
-          threading.Thread(target=s.serve_forever, daemon=True).start()
-          url = f'http://127.0.0.1:{s.server_port}/'
-          got = pl.DataFrame({'u': [url, url + 'nope', 'N/A', None]}).select(
-              uc.resolves('u'))['resolves'].to_list()
-          assert got == [True, False, False, None], got
-          # Loads the TLS stack and the trust store, then fails the handshake.
-          assert uc.check_url(url.replace('http', 'https'))['error'] == 'tls'
-          print('ok')
-          "
+          python .github/smoke_test.py
       - uses: actions/upload-artifact@v7
         with:
           name: wheel
