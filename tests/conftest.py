@@ -165,7 +165,7 @@ class MisbehavingHandler(BaseHTTPRequestHandler):
                 self.send_reply(answer if self.is_browser() else int(code))
             case ["ignores-bots"]:
                 if not self.is_browser():
-                    time.sleep(2)
+                    time.sleep(4)
                 self.send_reply(200)
             case ["browser-cookie-wall"]:
                 if not self.is_browser():

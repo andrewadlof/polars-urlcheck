@@ -9,6 +9,8 @@ if command -v yum > /dev/null; then
   export LIBCLANG_PATH=/opt/libclang/clang/native
   BINDGEN_EXTRA_CLANG_ARGS="-I$(gcc -print-file-name=include)"
 else
+  # The musllinux wheels are cross-compiled in maturin-action's
+  # rust-musl-cross images, which are Ubuntu, not Alpine.
   apt-get update
   apt-get install -y clang libclang-dev cmake git
   BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$("${TARGET_CC}" -print-sysroot)"
