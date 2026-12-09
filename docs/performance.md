@@ -47,9 +47,9 @@ seconds = requests * seconds_per_request / requests_at_once
 
 `requests_at_once` is the smaller of `max_concurrent_requests` and `max_requests_per_host` times the number of hosts. For
 example, 100,000 URLs on many hosts, at 0.5 seconds each with the default limit of 64, take about 13 minutes. Redirects
-and GET fallbacks add requests, and dead hosts cost up to `connect_timeout` each. A host that accepts the connection and then
-never answers costs `timeout` for HEAD, again for the GET fallback, and a third time with `retry_as_browser`. With `method="get"` or
-`"head"` there is no fallback, so one fewer.
+and GET fallbacks add requests, and dead hosts cost up to `connect_timeout` each. A host that accepts the connection and
+then never answers costs `timeout` for HEAD, again for the GET fallback, and a third time with `retry_as_browser`. With
+`method="get"` or `"head"` there is no fallback, so one fewer.
 
 ## Choosing limits
 
