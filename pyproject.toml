@@ -96,6 +96,12 @@ docs = [
 [tool.uv]
 default-groups = ["dev"]
 
+# The package supports Python 3.10, but the docs toolchain does not need to.
+# Fixed releases of pillow and wcmatch require 3.11, so locking this group for
+# 3.10 would hold on to versions with known vulnerabilities.
+[tool.uv.dependency-groups]
+docs = { requires-python = ">=3.11" }
+
 # ============================================================================
 # format-docstring: Docstring formatting tool configuration
 # ============================================================================
