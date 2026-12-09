@@ -1,24 +1,40 @@
-"""Run real checks through an installed wheel."""
+"""Run real checks through an installed wheel, using only the local machine."""
 
 import polars_urlcheck as uc
-from polars_urlcheck import _internal
 
-import http.server
 import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import polars as pl
 
-server = http.server.ThreadingHTTPServer(
-    ("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler
-)
+
+class BrowsersOnlyHandler(BaseHTTPRequestHandler):
+    """Has one page for everybody, and one that only browsers may see."""
+
+    def do_GET(self) -> None:
+        """Answer according to the path and the `User-Agent`."""
+        is_browser = "Mozilla" in self.headers["User-Agent"]
+        browsers_only_status = 200 if is_browser else 403
+        pages = {"/": 200, "/browsers-only": browsers_only_status}
+        self.send_response(pages.get(self.path, 404))
+        self.end_headers()
+
+    do_HEAD = do_GET  # ruff: ignore[mixed-case-variable-in-class-scope]
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), BrowsersOnlyHandler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-url = f"http://127.0.0.1:{server.server_port}/"
-urls = pl.DataFrame({"url": [url, url + "nope", "N/A", None]})
+url = f"http://127.0.0.1:{server.server_port}"
+
+values = [f"{url}/", f"{url}/nope", f"{url}/browsers-only", "N/A", None]
+urls = pl.DataFrame({"url": values})
 found = urls.select(uc.resolves("url"))["resolves"].to_list()
-assert found == [True, False, False, None], found
+assert found == [True, False, None, False, None], found
+
+# Builds the second client, which has a TLS library of its own.
+found = urls.select(uc.resolves("url", retry_as_browser=True))
+assert found["resolves"].to_list() == [True, False, True, False, None], found
+
 # Loads the TLS stack and the trust store, then fails the handshake.
 assert uc.check_url(url.replace("http", "https"))["error"] == "tls"
-# Temporary: proves that BoringSSL loads, and completes a real handshake.
-assert _internal.probe_browser_status(url) == 200
-assert _internal.probe_browser_status("https://pypi.org/") < 500
 print("ok")

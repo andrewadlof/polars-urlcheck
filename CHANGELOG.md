@@ -7,6 +7,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- `retry_as_browser`, which asks sites that block or ignore the plugin a second time, imitating Chrome. Off by default.
+- A `used_browser` field in the `check` struct, which says whether the result came from that second request.
+
+### Changed
+
+- `resolves` is null instead of false when `error` is `timeout`. Some working sites never answer automated requests, so
+  a timeout does not show that a link is dead.
+- Building from source needs Rust 1.98, CMake, libclang and a C++17 compiler. The published wheels need none of these.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added

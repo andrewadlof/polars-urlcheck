@@ -65,20 +65,7 @@ jobs:
           target: ${{ matrix.platform.target }}
           args: --release --out dist
           manylinux: ${{ matrix.platform.manylinux }}
-          # BoringSSL's bindings are generated with libclang. The manylinux
-          # images have none recent enough, so it comes from PyPI, without the
-          # compiler's own headers, which GCC's stand in for.
-          before-script-linux: |
-            if command -v yum > /dev/null; then
-              /opt/python/cp312-cp312/bin/python -m pip install --target /opt/libclang libclang==18.1.1
-              export LIBCLANG_PATH=/opt/libclang/clang/native
-              export BINDGEN_EXTRA_CLANG_ARGS="-I$(gcc -print-file-name=include)"
-            else
-              apt-get update
-              apt-get install -y clang libclang-dev cmake git
-              export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$("${TARGET_CC}" -print-sysroot)"
-            fi
-            cmake --version
+          before-script-linux: source .github/prepare_linux_wheel.sh
           sccache: "true"
       - uses: actions/upload-artifact@v7
         with:

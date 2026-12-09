@@ -23,6 +23,7 @@ CHECK_DTYPE = pl.Struct({
     "redirect_count": pl.UInt32,
     "final_url": pl.String,
     "dns_server": pl.String,
+    "used_browser": pl.Boolean,
     "error": pl.String,
 })
 

@@ -3826,11 +3826,13 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
+ "system-configuration",
  "tokio",
  "tokio-btls",
  "tower",
  "url",
  "webpki-root-certs",
+ "windows-registry",
  "wreq-proto",
  "wreq-rt",
 ]

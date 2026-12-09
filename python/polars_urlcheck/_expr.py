@@ -67,6 +67,8 @@ class CheckOptions(TypedDict, total=False):
         DNS servers to ask instead of the system's.
     public_only : bool
         Whether to accept only what the public internet can reach.
+    retry_as_browser : bool
+        Whether to ask again as a browser when a site turns the plugin away.
     """
 
     method: Literal["auto", "head", "get"]
@@ -79,6 +81,7 @@ class CheckOptions(TypedDict, total=False):
     user_agent: str
     dns_servers: Sequence[str] | None
     public_only: bool
+    retry_as_browser: bool
 
 
 class CheckResult(TypedDict):
@@ -101,6 +104,8 @@ class CheckResult(TypedDict):
         The last URL in the chain.
     dns_server : str | None
         The DNS server that answered for the host in `final_url`.
+    used_browser : bool | None
+        Whether the result came from asking again as a browser.
     error : str | None
         What went wrong, or `None` if the URL resolves.
     """
@@ -112,6 +117,7 @@ class CheckResult(TypedDict):
     redirect_count: int | None
     final_url: str | None
     dns_server: str | None
+    used_browser: bool | None
     error: str | None
 
 
@@ -186,6 +192,7 @@ def _validate_options(options: CheckOptions) -> CheckOptions:
         "user_agent": DEFAULT_USER_AGENT,
         "dns_servers": None,
         "public_only": False,
+        "retry_as_browser": False,
     }
     if unknown_names := options.keys() - complete_options.keys():
         raise TypeError(f"unexpected options: {sorted(unknown_names)}")
@@ -263,6 +270,9 @@ def check(expr: IntoExprColumn, **options: Unpack[CheckOptions]) -> pl.Expr:
         - `public_only` (default `False`): check what the public would see.
           Asks Cloudflare and Google over HTTPS unless `dns_servers` is
           given, and rejects private addresses.
+        - `retry_as_browser` (default `False`): when `error` would be
+          `blocked` or `timeout`, ask again while imitating Chrome, without
+          `user_agent`. Never after a 429. Some sites forbid this.
 
     Returns
     -------
@@ -272,7 +282,7 @@ def check(expr: IntoExprColumn, **options: Unpack[CheckOptions]) -> pl.Expr:
         - `valid` (Boolean): the value is an `http(s)` URL.
         - `resolves` (Boolean): the chain ended in a status below 400. Null
           if the check could not tell, which is when `error` is `blocked`,
-          `dns_server_unreachable` or `too_many_open_files`.
+          `timeout`, `dns_server_unreachable` or `too_many_open_files`.
         - `status` (UInt32): the last HTTP status, or null if the last
           request got no response.
         - `redirected` (Boolean): `final_url` differs from the URL requested.
@@ -282,6 +292,8 @@ def check(expr: IntoExprColumn, **options: Unpack[CheckOptions]) -> pl.Expr:
         - `dns_server` (String): the entry of `dns_servers` that answered for
           the host in `final_url`, or `system`. Null if none answered or no
           lookup was needed.
+        - `used_browser` (Boolean): the result came from `retry_as_browser`.
+          Null if not `valid`.
         - `error` (String): null exactly when `resolves` is true, otherwise
           one of `invalid_url`, `dns`, `dns_server_unreachable`,
           `private_address`, `connect`, `tls`, `timeout`, `protocol`,

@@ -39,7 +39,7 @@ flowchart TD
 
     resolver <--> dns[("DNS servers")]
     follow <--> web[("Websites")]
-    outcome --> result["Struct column, in the original row order<br/>valid, resolves, status, redirected,<br/>redirect_count, final_url, dns_server, error"]
+    outcome --> result["Struct column, in the original row order<br/>valid, resolves, status, redirected,<br/>redirect_count, final_url, dns_server,<br/>used_browser, error"]
     parse -->|"not a URL, or null"| result
 ```
 
@@ -92,6 +92,26 @@ chain.
 Cookies last for one chain only. Without them, a site that sets a cookie and redirects back to itself would look like an
 endless loop. Nothing is carried from one URL to another.
 
+## Asking again as a browser
+
+With `retry_as_browser`, a URL that ends as `blocked` or `timeout` is followed a second time from the start:
+
+```mermaid
+flowchart TD
+    first["Check as the plugin<br/>reqwest"] --> doubtful{"blocked or timeout,<br/>and not a 429?"}
+    doubtful -->|no| keep["Report the first result"]
+    doubtful -->|yes| second["Check as Chrome<br/>wreq"]
+    second --> answered{"Working page<br/>or http_error?"}
+    answered -->|no| keep
+    answered -->|yes| replace["Report the second result<br/>used_browser is true"]
+```
+
+The plugin goes first because some sites answer it and refuse the imitation. Both clients share the code that follows
+redirects, the limits, and the resolver, so `public_only` protects the second attempt exactly as it does the first.
+
+The imitated version is `IMITATED_BROWSER` in `src/check.rs`. Sites grow suspicious of old browsers, so it needs
+updating from time to time.
+
 ## Sharing work between threads
 
 Polars treats the expression as elementwise: each output row depends only on its input row. That allows useful
@@ -111,7 +131,7 @@ flowchart TD
         flight["Checks in flight<br/>one per URL"]
         host["Limit per host<br/>max_requests_per_host"]
         total["Limit overall<br/>max_concurrent_requests"]
-        client["HTTP client<br/>with reusable connections"]
+        client["HTTP clients<br/>with reusable connections"]
         flight --> host --> total --> client
     end
     one --> flight
@@ -182,7 +202,7 @@ Two rules hold for every result, and tests rely on them:
 
 1. `error` is null exactly when `resolves` is true.
 2. `resolves` is null, not false, when the failure says nothing about the URL. A silent DNS server, a site that blocks
-   automated requests, and a shortage of sockets on this machine are all in this group.
+   or ignores automated requests, and a shortage of sockets on this machine are all in this group.
 
 [Reading the results](../results.md#how-an-answer-is-reached) has the full decision as a diagram.
 
@@ -194,10 +214,12 @@ Two rules hold for every result, and tests rely on them:
 | `pyo3`                  | The Python module                | Built for the stable ABI, so one wheel covers Python 3.10 and later                             |
 | `reqwest`               | HTTP                             | Its redirect handling is turned off                                                             |
 | `rustls` with `ring`    | TLS                              | Chosen over `aws-lc-rs` because it is easier to cross-compile                                   |
+| `wreq`, `wreq-util`     | Imitating a browser              | Only used with `retry_as_browser`. Contains BoringSSL, which is written in C++                  |
 | `hickory-resolver`      | DNS servers chosen by the caller | Not used with the default options                                                               |
 | `tokio`, `futures-util` | Running many requests at once    |                                                                                                 |
 
-Certificates are verified against the operating system's trust store, for websites and for DNS over HTTPS alike.
+Certificates are verified against the operating system's trust store, for websites and for DNS over HTTPS alike. `wreq`
+is the exception. It has its own copy of Mozilla's list.
 
 ## Testing
 
@@ -205,6 +227,6 @@ The tests never use the internet. `tests/conftest.py` runs a web server that mis
 loop, hang, reject HEAD or redirect to nowhere, and a DNS server that knows names the system does not. Real sites would
 be less reliable and could not reproduce most of these failures.
 
-Two things cannot be covered this way and are worth checking by hand after changing `src/dns.rs`: a successful lookup
-over HTTPS, which needs a certificate the system trusts, and a successful `public_only` check, which needs a public
-address.
+Some things cannot be covered this way. After changing `src/dns.rs`, check by hand a successful lookup over HTTPS, which
+needs a certificate the system trusts, and a successful `public_only` check, which needs a public address. After
+updating `wreq`, check that `retry_as_browser` still helps with a few real sites that block automated requests.

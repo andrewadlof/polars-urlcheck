@@ -98,6 +98,16 @@ class MisbehavingHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def is_browser(self) -> bool:
+        """Tell whether the request claims to come from a browser.
+
+        Returns
+        -------
+        bool
+            Whether the `User-Agent` looks like a browser's.
+        """
+        return "Mozilla" in self.headers["User-Agent"]
+
     def handle_request(self) -> None:
         """Record the request, then answer it."""
         with self.server.lock:
@@ -150,6 +160,22 @@ class MisbehavingHandler(BaseHTTPRequestHandler):
                     self.close_connection = True
                 else:
                     self.send_reply(200)
+            case ["browsers-only", code, *rest]:
+                answer = int(rest[0]) if rest else 200
+                self.send_reply(answer if self.is_browser() else int(code))
+            case ["ignores-bots"]:
+                if not self.is_browser():
+                    time.sleep(2)
+                self.send_reply(200)
+            case ["browser-cookie-wall"]:
+                if not self.is_browser():
+                    self.send_reply(403)
+                elif "seen=1" in self.headers.get("Cookie", ""):
+                    self.send_reply(200)
+                else:
+                    self.send_reply(
+                        302, Location=self.path, Set_Cookie="seen=1"
+                    )
             case ["slow", seconds, *_]:
                 time.sleep(float(seconds))
                 self.send_reply(200)

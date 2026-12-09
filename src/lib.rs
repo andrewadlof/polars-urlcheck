@@ -8,7 +8,6 @@
 //!
 //! Both go through [`check::check_urls`], so there is one implementation.
 
-mod browser;
 mod check;
 mod dns;
 mod target;
@@ -50,6 +49,7 @@ fn url_check_output(input_fields: &[Field]) -> PolarsResult<Field> {
         Field::new("redirect_count".into(), DataType::UInt32),
         Field::new("final_url".into(), DataType::String),
         Field::new("dns_server".into(), DataType::String),
+        Field::new("used_browser".into(), DataType::Boolean),
         Field::new("error".into(), DataType::String),
     ];
     Ok(Field::new(input_fields[0].name().clone(), DataType::Struct(fields)))
@@ -82,6 +82,7 @@ fn url_check(inputs: &[Series], kwargs: Options) -> PolarsResult<Series> {
         integer_field("redirect_count", |outcome| outcome.redirect_count),
         string_field("final_url", |outcome| outcome.final_url.as_deref()),
         string_field("dns_server", |outcome| outcome.dns_server.as_deref()),
+        boolean_field("used_browser", |outcome| outcome.used_browser),
         string_field("error", |outcome| outcome.error),
     ];
     Ok(StructChunked::from_series(urls.name().clone(), urls.len(), fields.iter())?.into_series())
@@ -89,7 +90,7 @@ fn url_check(inputs: &[Series], kwargs: Options) -> PolarsResult<Series> {
 
 /// Scalar counterpart of `url_check`, wrapped by `polars_urlcheck.check_url`.
 #[pyfunction]
-#[pyo3(signature = (url, *, method, default_scheme, timeout, connect_timeout, max_redirects, max_concurrent_requests, max_requests_per_host, user_agent, dns_servers, public_only))]
+#[pyo3(signature = (url, *, method, default_scheme, timeout, connect_timeout, max_redirects, max_concurrent_requests, max_requests_per_host, user_agent, dns_servers, public_only, retry_as_browser))]
 #[allow(clippy::too_many_arguments)]
 fn check_single_url<'py>(
     py: Python<'py>,
@@ -104,6 +105,7 @@ fn check_single_url<'py>(
     user_agent: String,
     dns_servers: Option<Vec<String>>,
     public_only: bool,
+    retry_as_browser: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = Options {
         method,
@@ -116,6 +118,7 @@ fn check_single_url<'py>(
         user_agent,
         dns_servers,
         public_only,
+        retry_as_browser,
     };
     let outcome = py
         .detach(|| check_urls(std::iter::once(Some(url)), &options))
@@ -131,6 +134,7 @@ fn check_single_url<'py>(
     out.set_item("redirect_count", outcome.redirect_count)?;
     out.set_item("final_url", outcome.final_url)?;
     out.set_item("dns_server", outcome.dns_server)?;
+    out.set_item("used_browser", outcome.used_browser)?;
     out.set_item("error", outcome.error)?;
     Ok(out)
 }
@@ -139,7 +143,6 @@ fn check_single_url<'py>(
 #[pymodule]
 fn _internal(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_single_url, m)?)?;
-    m.add_function(wrap_pyfunction!(browser::probe_browser_status, m)?)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

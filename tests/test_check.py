@@ -28,6 +28,7 @@ def test_a_working_url(server: MisbehavingServer) -> None:
         "redirect_count": 0,
         "final_url": server.url("/ok"),
         "dns_server": None,
+        "used_browser": False,
         "error": None,
     }
     assert server.request_counts == {("HEAD", "/ok"): 1}
@@ -242,7 +243,7 @@ def test_get_never_sends_head(server: MisbehavingServer) -> None:
 
 
 def test_timeout(server: MisbehavingServer) -> None:
-    """A server that answers too slowly is a timeout.
+    """A server that answers too slowly may or may not work.
 
     Parameters
     ----------
@@ -251,6 +252,7 @@ def test_timeout(server: MisbehavingServer) -> None:
     """
     got = uc.check_url(server.url("/slow/2"), timeout=0.2)
     assert (got["status"], got["error"]) == (None, "timeout")
+    assert got["resolves"] is None
 
 
 def test_connection_refused(closed_port: int) -> None:
@@ -296,6 +298,7 @@ def test_invalid_url() -> None:
         "redirect_count": None,
         "final_url": None,
         "dns_server": None,
+        "used_browser": None,
         "error": "invalid_url",
     }
 

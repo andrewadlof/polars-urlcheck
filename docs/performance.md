@@ -47,7 +47,8 @@ seconds = requests * seconds_per_request / requests_at_once
 
 `requests_at_once` is the smaller of `max_concurrent_requests` and `max_requests_per_host` times the number of hosts. For
 example, 100,000 URLs on many hosts, at 0.5 seconds each with the default limit of 64, take about 13 minutes. Redirects
-and GET fallbacks add requests, and dead hosts cost up to `connect_timeout` each.
+and GET fallbacks add requests, and dead hosts cost up to `connect_timeout` each. With `retry_as_browser`, hosts that time
+out cost that twice.
 
 ## Choosing limits
 
@@ -62,7 +63,7 @@ are spread over many hosts. Watch for these signs of going too far:
   cannot keep up
 
 **`connect_timeout`** matters most for columns with many dead hosts. Each one can hold a slot for the full time. It
-covers the DNS lookup as well as the connection, so setting it too low reports slow but working sites as failures.
+covers the DNS lookup as well as the connection, so setting it too low makes slow but working sites time out.
 
 ## What the plugin does for you
 
