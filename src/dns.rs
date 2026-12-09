@@ -124,6 +124,24 @@ impl Resolve for SystemDns {
 }
 
 // =============================================================================
+// The browser client's resolver
+// =============================================================================
+
+/// Lets the browser client share the main client's resolver, so that both ask
+/// the same servers and refuse the same addresses.
+pub struct BrowserDns(pub Arc<dyn Resolve>);
+
+impl wreq::dns::Resolve for BrowserDns {
+    /// Look up a host's addresses.
+    fn resolve(&self, name: wreq::dns::Name) -> wreq::dns::Resolving {
+        match name.as_str().parse() {
+            Ok(name) => self.0.resolve(name),
+            Err(_) => Box::pin(async { Err(Box::new(LookupError::NotFound) as BoxError) }),
+        }
+    }
+}
+
+// =============================================================================
 // Chosen DNS servers
 // =============================================================================
 

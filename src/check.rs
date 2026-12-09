@@ -8,13 +8,15 @@ use std::time::Duration;
 
 use futures_util::stream::{self, StreamExt};
 use reqwest::cookie::{CookieStore, Jar};
-use reqwest::header::{COOKIE, LOCATION, SET_COOKIE};
-use reqwest::{redirect, Client, Method, Response, StatusCode, Url};
+use reqwest::dns::Resolve;
+use reqwest::header::{HeaderMap, COOKIE, LOCATION, SET_COOKIE};
+use reqwest::{redirect, Client, Method, StatusCode, Url};
 use serde::Deserialize;
 use tokio::runtime::Runtime;
 use tokio::sync::{OnceCell, Semaphore};
+use wreq_util::Profile;
 
-use crate::dns::{self, AnsweredBy, ChosenDns, LookupError, SystemDns};
+use crate::dns::{self, AnsweredBy, BrowserDns, ChosenDns, LookupError, SystemDns};
 use crate::target;
 
 type BoxError = Box<dyn StdError + Send + Sync>;
@@ -23,6 +25,10 @@ type BoxError = Box<dyn StdError + Send + Sync>;
 /// distinct hosts would otherwise hold a socket open per host it has already
 /// finished with, and run out of file descriptors.
 const IDLE_CONNECTION_LIFETIME: Duration = Duration::from_millis(500);
+
+/// The browser that `retry_as_browser` imitates. Sites grow suspicious of old
+/// versions, so move this along when wreq-util adds new ones.
+const IMITATED_BROWSER: Profile = Profile::Chrome149;
 
 /// Keyword arguments, pickled across by Polars. Validated on the Python side.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -39,6 +45,7 @@ pub struct Options {
     pub dns_servers: Option<Vec<String>>,
     /// Always accompanied by `dns_servers`.
     pub public_only: bool,
+    pub retry_as_browser: bool,
 }
 
 /// What checking one URL found.
@@ -53,6 +60,8 @@ pub struct Outcome {
     pub final_url: Option<String>,
     /// The DNS server that answered for the host in `final_url`.
     pub dns_server: Option<String>,
+    /// Whether this is what the site told an imitated browser.
+    pub used_browser: Option<bool>,
     pub error: Option<&'static str>,
 }
 
@@ -62,9 +71,19 @@ impl Outcome {
     pub fn resolves(&self) -> Option<bool> {
         match self.error {
             None => Some(true),
-            Some("blocked" | "dns_server_unreachable" | "too_many_open_files") => None,
+            // Some sites leave automated requests hanging instead of refusing
+            // them, so silence says no more than a refusal does.
+            Some("blocked" | "timeout" | "dns_server_unreachable" | "too_many_open_files") => None,
             Some(_) => Some(false),
         }
+    }
+
+    /// Whether the site may have turned us away for not being a browser.
+    ///
+    /// Not after a 429, which asks for fewer requests.
+    fn may_differ_for_browser(&self) -> bool {
+        let rate_limited = self.status == Some(u32::from(StatusCode::TOO_MANY_REQUESTS.as_u16()));
+        matches!(self.error, Some("blocked" | "timeout")) && !rate_limited
     }
 
     /// The outcome for text that is not an `http(s)` URL.
@@ -74,10 +93,43 @@ impl Outcome {
 }
 
 // =============================================================================
+// Replies: what either client reports about one request
+// =============================================================================
+
+/// The parts of a response that matter here.
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+}
+
+/// Why a request got no response.
+struct RequestFailure {
+    /// One of the documented `error` values.
+    error: &'static str,
+    /// Whether the connection was never made.
+    never_connected: bool,
+}
+
+impl From<reqwest::Error> for RequestFailure {
+    /// Classify a failure of the main client.
+    fn from(error: reqwest::Error) -> Self {
+        Self { error: classify_error(&error), never_connected: error.is_connect() }
+    }
+}
+
+impl From<wreq::Error> for RequestFailure {
+    /// Classify a failure of the browser client, roughly: `check_url` reports
+    /// the main client's failure instead.
+    fn from(error: wreq::Error) -> Self {
+        Self { error: "protocol", never_connected: error.is_connect() }
+    }
+}
+
+// =============================================================================
 // Sessions: what concurrent calls share
 // =============================================================================
 
-/// A client, its rate limits, and the checks currently in flight.
+/// The clients, their rate limits, and the checks currently in flight.
 ///
 /// Polars may split one column across threads and call the plugin once per
 /// piece. The pieces share a session, so `max_concurrent_requests` and
@@ -86,6 +138,8 @@ impl Outcome {
 struct Session {
     options: Options,
     client: Client,
+    /// Present if `retry_as_browser` is set.
+    browser: Option<wreq::Client>,
     answered_by: AnsweredBy,
     request_slots: Semaphore,
     host_limits: Mutex<HashMap<String, Arc<Semaphore>>>,
@@ -118,7 +172,7 @@ impl Session {
         Ok(session)
     }
 
-    /// Build the HTTP client and the limits the options ask for.
+    /// Build the HTTP clients and the limits the options ask for.
     fn new(options: Options) -> Result<Self, BoxError> {
         // Deprecated for lacking post-quantum key exchange, which does not
         // matter here. Cargo.toml says why not aws-lc-rs. Installing fails
@@ -126,31 +180,55 @@ impl Session {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let connect_timeout = Duration::try_from_secs_f64(options.connect_timeout)?;
-        let builder = Client::builder()
-            .user_agent(&options.user_agent)
-            .timeout(Duration::try_from_secs_f64(options.timeout)?)
-            .connect_timeout(connect_timeout)
-            .pool_idle_timeout(IDLE_CONNECTION_LIFETIME)
-            // Followed by hand in `follow_redirects`, which needs the whole chain.
-            .redirect(redirect::Policy::none());
+        let timeout = Duration::try_from_secs_f64(options.timeout)?;
         let answered_by = AnsweredBy::default();
-        let client = match &options.dns_servers {
-            None => builder.dns_resolver(SystemDns::new(answered_by.clone())),
-            // A proxy would do its own lookups, with its own DNS.
-            Some(servers) => builder.no_proxy().dns_resolver(ChosenDns::new(
+        let resolver: Arc<dyn Resolve> = match &options.dns_servers {
+            None => Arc::new(SystemDns::new(answered_by.clone())),
+            Some(servers) => Arc::new(ChosenDns::new(
                 servers,
                 options.public_only,
                 connect_timeout,
                 answered_by.clone(),
             )?),
+        };
+        // A proxy would do its own lookups, with its own DNS.
+        let allow_proxy = options.dns_servers.is_none();
+
+        let mut builder = Client::builder()
+            .user_agent(&options.user_agent)
+            .timeout(timeout)
+            .connect_timeout(connect_timeout)
+            .pool_idle_timeout(IDLE_CONNECTION_LIFETIME)
+            // Followed by hand in `follow_redirects`, which needs the whole chain.
+            .redirect(redirect::Policy::none())
+            .dns_resolver(resolver.clone());
+        if !allow_proxy {
+            builder = builder.no_proxy();
         }
-        .build()?;
+        let client = builder.build()?;
+
+        let browser = if options.retry_as_browser {
+            let mut builder = wreq::Client::builder()
+                .emulation(IMITATED_BROWSER)
+                .timeout(timeout)
+                .connect_timeout(connect_timeout)
+                .pool_idle_timeout(IDLE_CONNECTION_LIFETIME)
+                .redirect(wreq::redirect::Policy::none())
+                .dns_resolver(BrowserDns(resolver));
+            if !allow_proxy {
+                builder = builder.no_proxy();
+            }
+            Some(builder.build()?)
+        } else {
+            None
+        };
 
         Ok(Self {
             request_slots: Semaphore::new(
                 options.max_concurrent_requests.min(Semaphore::MAX_PERMITS),
             ),
             client,
+            browser,
             answered_by,
             options,
             host_limits: Mutex::default(),
@@ -179,8 +257,26 @@ impl Session {
         cell
     }
 
-    /// Follow a URL to the end of its redirect chain.
-    async fn follow_redirects(&self, start: &Url) -> Outcome {
+    /// Check a URL, asking again as a browser if that was requested and might
+    /// help.
+    ///
+    /// The second attempt only counts if the site gave it a real answer.
+    /// Otherwise the first says more about what is wrong.
+    async fn check_url(&self, url: &Url) -> Outcome {
+        let outcome = self.follow_redirects(url, None).await;
+        let Some(browser) = &self.browser else { return outcome };
+        if !outcome.may_differ_for_browser() {
+            return outcome;
+        }
+        let browser_outcome = self.follow_redirects(url, Some(browser)).await;
+        match browser_outcome.error {
+            None | Some("http_error") => browser_outcome,
+            Some(_) => outcome,
+        }
+    }
+
+    /// Follow a URL to the end of its redirect chain, as a browser if given one.
+    async fn follow_redirects(&self, start: &Url, browser: Option<&wreq::Client>) -> Outcome {
         let mut url = start.clone();
         let mut redirect_count = 0;
         // Scoped to this one chain. Without it, sites that set a cookie and
@@ -192,16 +288,16 @@ impl Session {
             if self.options.public_only && has_private_address(&url) {
                 break (None, Some("private_address"));
             }
-            let response = match self.request_url(&url, &cookie_jar).await {
-                Ok(response) => response,
-                Err(error) => break (None, Some(classify_error(&error))),
+            let reply = match self.request_url(&url, &cookie_jar, browser).await {
+                Ok(reply) => reply,
+                Err(failure) => break (None, Some(failure.error)),
             };
-            let status = response.status();
-            cookie_jar.set_cookies(&mut response.headers().get_all(SET_COOKIE).iter(), &url);
+            let status = reply.status;
+            cookie_jar.set_cookies(&mut reply.headers.get_all(SET_COOKIE).iter(), &url);
             if !is_redirect(status) {
                 break (Some(status), status_error(status));
             }
-            let Some(next) = redirect_target(&response, &url) else {
+            let Some(next) = redirect_target(&reply.headers, &url) else {
                 break (Some(status), Some("bad_redirect"));
             };
             url = next;
@@ -219,6 +315,7 @@ impl Session {
             redirect_count: Some(redirect_count),
             final_url: Some(url.into()),
             dns_server,
+            used_browser: Some(browser.is_some()),
             error,
         }
     }
@@ -227,27 +324,32 @@ impl Session {
     ///
     /// `auto` believes a HEAD that succeeds, and asks again with GET when it
     /// does not: plenty of servers reject, mishandle or ignore HEAD for pages
-    /// they serve perfectly well.
-    async fn request_url(&self, url: &Url, cookie_jar: &Jar) -> reqwest::Result<Response> {
+    /// they serve perfectly well. Browsers open pages with GET, so imitating
+    /// one starts there.
+    async fn request_url(
+        &self,
+        url: &Url,
+        cookie_jar: &Jar,
+        browser: Option<&wreq::Client>,
+    ) -> Result<Reply, RequestFailure> {
         match self.options.method.as_str() {
-            "get" => self.send_request(Method::GET, url, cookie_jar).await,
-            "head" => self.send_request(Method::HEAD, url, cookie_jar).await,
-            _ => {
-                let head = self.send_request(Method::HEAD, url, cookie_jar).await;
+            "head" => self.send_request(Method::HEAD, url, cookie_jar, browser).await,
+            "auto" if browser.is_none() => {
+                let head = self.send_request(Method::HEAD, url, cookie_jar, browser).await;
                 let retry = match &head {
-                    Ok(response) => {
-                        let status = response.status();
-                        is_failure(status) && status != StatusCode::TOO_MANY_REQUESTS
+                    Ok(reply) => {
+                        is_failure(reply.status) && reply.status != StatusCode::TOO_MANY_REQUESTS
                     },
-                    // Never connected, so the method was not the problem.
-                    Err(error) => !error.is_connect(),
+                    // The method was not the problem.
+                    Err(failure) => !failure.never_connected,
                 };
                 if retry {
-                    self.send_request(Method::GET, url, cookie_jar).await
+                    self.send_request(Method::GET, url, cookie_jar, browser).await
                 } else {
                     head
                 }
             },
+            _ => self.send_request(Method::GET, url, cookie_jar, browser).await,
         }
     }
 
@@ -257,19 +359,27 @@ impl Session {
         method: Method,
         url: &Url,
         cookie_jar: &Jar,
-    ) -> reqwest::Result<Response> {
+        browser: Option<&wreq::Client>,
+    ) -> Result<Reply, RequestFailure> {
         // Host first: a request queued behind a slow host must not occupy one
         // of the slots the other hosts could be using. The semaphores are
         // never closed, so acquiring cannot fail.
         let host_limit = self.host_limit(url);
         let _host_permit = host_limit.acquire().await.unwrap();
         let _request_permit = self.request_slots.acquire().await.unwrap();
-        let mut request = self.client.request(method, url.clone());
+        let mut headers = HeaderMap::new();
         if let Some(cookies) = cookie_jar.cookies(url) {
-            request = request.header(COOKIE, cookies);
+            headers.insert(COOKIE, cookies);
         }
-        // Resolves once the headers are in. The body is never read.
-        request.send().await
+        // Both resolve once the headers are in. The body is never read.
+        if let Some(browser) = browser {
+            let response = browser.request(method, url.as_str()).headers(headers).send().await?;
+            Ok(Reply { status: response.status(), headers: response.headers().clone() })
+        } else {
+            let request = self.client.request(method, url.clone()).headers(headers);
+            let response = request.send().await?;
+            Ok(Reply { status: response.status(), headers: response.headers().clone() })
+        }
     }
 }
 
@@ -307,8 +417,8 @@ fn is_redirect(status: StatusCode) -> bool {
 }
 
 /// Where a redirect points, or `None` if that is nowhere we can follow.
-fn redirect_target(response: &Response, from: &Url) -> Option<Url> {
-    let location = String::from_utf8_lossy(response.headers().get(LOCATION)?.as_bytes());
+fn redirect_target(headers: &HeaderMap, from: &Url) -> Option<Url> {
+    let location = String::from_utf8_lossy(headers.get(LOCATION)?.as_bytes());
     let mut next = from.join(&location).ok()?;
     // RFC 9110 10.2.2: the fragment carries over unless the target has one.
     if next.fragment().is_none() {
@@ -400,7 +510,7 @@ pub fn check_urls<'a>(
                     let url = &urls[i];
                     async move {
                         let cell = session.shared_outcome(url);
-                        (i, cell.get_or_init(|| session.follow_redirects(url)).await.clone())
+                        (i, cell.get_or_init(|| session.check_url(url)).await.clone())
                     }
                 })
                 .buffer_unordered(max_concurrent_checks);

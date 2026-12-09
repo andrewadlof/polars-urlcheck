@@ -27,15 +27,15 @@ df.with_columns(uc.check("url").alias("check")).unnest("check")
 ```
 
 ```text
-┌─────────────────────────────────┬───────┬──────────┬────────┬────────────┬────────────────┬─────────────────────────────────┬────────────┬─────────────┐
-│ url                             ┆ valid ┆ resolves ┆ status ┆ redirected ┆ redirect_count ┆ final_url                       ┆ dns_server ┆ error       │
-╞═════════════════════════════════╪═══════╪══════════╪════════╪════════════╪════════════════╪═════════════════════════════════╪════════════╪═════════════╡
-│ http://github.com               ┆ true  ┆ true     ┆ 200    ┆ true       ┆ 1              ┆ https://github.com/             ┆ system     ┆ null        │
-│ https://github.com/no/such/page ┆ true  ┆ false    ┆ 404    ┆ false      ┆ 0              ┆ https://github.com/no/such/page ┆ system     ┆ http_error  │
-│ nothing.invalid                 ┆ true  ┆ false    ┆ null   ┆ false      ┆ 0              ┆ https://nothing.invalid/        ┆ system     ┆ dns         │
-│ N/A                             ┆ false ┆ false    ┆ null   ┆ null       ┆ null           ┆ null                            ┆ null       ┆ invalid_url │
-│ null                            ┆ null  ┆ null     ┆ null   ┆ null       ┆ null           ┆ null                            ┆ null       ┆ null        │
-└─────────────────────────────────┴───────┴──────────┴────────┴────────────┴────────────────┴─────────────────────────────────┴────────────┴─────────────┘
+┌─────────────────────────────────┬───────┬──────────┬────────┬────────────┬────────────────┬─────────────────────────────────┬────────────┬──────────────┬─────────────┐
+│ url                             ┆ valid ┆ resolves ┆ status ┆ redirected ┆ redirect_count ┆ final_url                       ┆ dns_server ┆ used_browser ┆ error       │
+╞═════════════════════════════════╪═══════╪══════════╪════════╪════════════╪════════════════╪═════════════════════════════════╪════════════╪══════════════╪═════════════╡
+│ http://github.com               ┆ true  ┆ true     ┆ 200    ┆ true       ┆ 1              ┆ https://github.com/             ┆ system     ┆ false        ┆ null        │
+│ https://github.com/no/such/page ┆ true  ┆ false    ┆ 404    ┆ false      ┆ 0              ┆ https://github.com/no/such/page ┆ system     ┆ false        ┆ http_error  │
+│ nothing.invalid                 ┆ true  ┆ false    ┆ null   ┆ false      ┆ 0              ┆ https://nothing.invalid/        ┆ system     ┆ false        ┆ dns         │
+│ N/A                             ┆ false ┆ false    ┆ null   ┆ null       ┆ null           ┆ null                            ┆ null       ┆ null         ┆ invalid_url │
+│ null                            ┆ null  ┆ null     ┆ null   ┆ null       ┆ null           ┆ null                            ┆ null       ┆ null         ┆ null        │
+└─────────────────────────────────┴───────┴──────────┴────────┴────────────┴────────────────┴─────────────────────────────────┴────────────┴──────────────┴─────────────┘
 ```
 
 <!--intro-end-->
@@ -91,6 +91,7 @@ All but the last are also available as `pl.col("url").url.check()` and so on.
 - **`dns_server`**: the DNS server that answered for the host in `final_url`, such as `https://1.1.1.1/dns-query` or
   `1.1.1.1:53`. It is `system` when your machine's own DNS settings were used. Null if no server answered, or if no
   lookup was made because the host is an IP address or a proxy handled it.
+- **`used_browser`**: the result came from asking again as a browser. Only with `retry_as_browser`.
 - **`error`**: null exactly when `resolves` is true.
 
 | `error`                  | Meaning                                                                                 |
@@ -114,12 +115,21 @@ A null input gives null in every field.
 ### True, false and unknown
 
 `resolves` is null when the check could not tell. Some sites refuse anything that is not a browser, so a 401, 403, 429,
-451 or 999 is reported as `blocked` rather than as a dead link. Only opening those in a browser can settle them.
+451 or 999 is reported as `blocked` rather than as a dead link. Others never answer, so a `timeout` is unknown too.
 
 ```python
 checked.filter(~pl.col("resolves"))  # dead links
-checked.filter(pl.col("error") == "blocked")  # look at these by hand
+checked.filter(pl.col("error").is_in(["blocked", "timeout"]))  # unknown
 ```
+
+`retry_as_browser` asks those sites a second time, imitating Chrome:
+
+```python
+uc.check("url", retry_as_browser=True)
+```
+
+It settles some of them, not all. It is off by default because it hides that the request is automated, which some sites
+forbid in their terms. Check that you are allowed to use it.
 
 <!--results-end-->
 
@@ -177,9 +187,10 @@ Every expression that sends requests takes these keywords:
 | `user_agent`              | `"polars-urlcheck/<version>"` |                                                                                |
 | `dns_servers`             | `None`                        | DNS servers to ask instead of the system's                                     |
 | `public_only`             | `False`                       | Check what the public would see                                                |
+| `retry_as_browser`        | `False`                       | When blocked or ignored, ask again while imitating Chrome                      |
 
 `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` are respected unless `dns_servers` or `public_only` is set. Certificates are
-checked against the operating system's trust store.
+checked against the operating system's trust store, or against Mozilla's list when imitating a browser.
 
 <!--options-end-->
 
