@@ -9,7 +9,7 @@
 
 [package]
 name = "polars-urlcheck"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Check whether URLs resolve, and where they redirect, from Polars."
 license = "MIT OR Apache-2.0"
