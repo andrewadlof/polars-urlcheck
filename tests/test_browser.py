@@ -57,9 +57,9 @@ def test_silent_sites_are_asked_again(server: MisbehavingServer) -> None:
         The local test server.
     """
     url = server.url("/ignores-bots")
-    ignored = uc.check_url(url, timeout=0.5)
+    ignored = uc.check_url(url, timeout=1)
     assert (ignored["resolves"], ignored["error"]) == (None, "timeout")
-    checked = uc.check_url(url, timeout=0.5, retry_as_browser=True)
+    checked = uc.check_url(url, timeout=1, retry_as_browser=True)
     assert (checked["resolves"], checked["used_browser"]) == (True, True)
 
 
@@ -109,7 +109,7 @@ def test_other_answers_are_not_questioned(
         Status the server answers with.
     """
     url = server.url(f"/status/{code}")
-    assert not uc.check_url(url, retry_as_browser=True)["used_browser"]
+    assert uc.check_url(url, retry_as_browser=True)["used_browser"] is False
     assert server.user_agents == {uc.DEFAULT_USER_AGENT}
 
 

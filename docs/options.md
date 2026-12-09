@@ -25,7 +25,8 @@ including that. Both apply to each request rather than to each URL. Time spent w
 One URL can take several requests. A chain of three redirects is four URLs, each needing one request, or two if HEAD
 fails. The slowest possible check takes about `2 * timeout * (max_redirects + 1)` seconds, though almost none come close.
 
-`retry_as_browser` can add one more chain of requests for a URL that was blocked or timed out.
+`retry_as_browser` can add one more chain of requests for a URL that was blocked or timed out. A server that accepts the
+connection and never answers can therefore hold a URL for `3 * timeout`: HEAD, the GET fallback, and the browser.
 
 ## Limits
 
